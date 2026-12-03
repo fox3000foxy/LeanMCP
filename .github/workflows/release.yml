@@ -9,6 +9,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         include:
           - {arch: x86_64, platform: linux/amd64}
@@ -23,8 +24,8 @@ jobs:
       - uses: docker/setup-qemu-action@v3
       - name: Build and package
         run: |
-          docker run --rm --platform ${{ matrix.platform }} -v "$PWD:/src" -w /src debian:trixie sh -ec '
-            apt-get update
+          docker run --rm --network host --platform ${{ matrix.platform }} -v "$PWD:/src" -w /src debian:trixie sh -ec '
+            apt-get update -o Acquire::Retries=3
             apt-get install -y --no-install-recommends g++ cmake make pkg-config libjson-c-dev libssl-dev ca-certificates
             cmake -S . -B /tmp/build -DCMAKE_BUILD_TYPE=Release
             cmake --build /tmp/build -j2
