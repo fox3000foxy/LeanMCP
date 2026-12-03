@@ -12,27 +12,33 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {arch: x86_64, platform: linux/amd64}
-          - {arch: aarch64, platform: linux/arm64}
-          - {arch: armv7, platform: linux/arm/v7}
-          - {arch: i686, platform: linux/386}
-          - {arch: ppc64le, platform: linux/ppc64le}
-          - {arch: s390x, platform: linux/s390x}
-          - {arch: riscv64, platform: linux/riscv64}
+          - {arch: x86_64, deb: amd64, triplet: x86_64-linux-gnu}
+          - {arch: aarch64, deb: arm64, triplet: aarch64-linux-gnu}
+          - {arch: armv7, deb: armhf, triplet: arm-linux-gnueabihf}
+          - {arch: i686, deb: i386, triplet: i686-linux-gnu}
+          - {arch: ppc64le, deb: ppc64el, triplet: powerpc64le-linux-gnu}
+          - {arch: s390x, deb: s390x, triplet: s390x-linux-gnu}
+          - {arch: riscv64, deb: riscv64, triplet: riscv64-linux-gnu}
     steps:
       - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - name: Build and package
+      - name: Cross compile in native Debian amd64 container
+        env:
+          ARCH: ${{ matrix.arch }}
+          DEB: ${{ matrix.deb }}
+          TRIPLET: ${{ matrix.triplet }}
         run: |
-          docker run --rm --network host --platform ${{ matrix.platform }} -v "$PWD:/src" -w /src debian:trixie sh -ec '
-            apt-get update -o Acquire::Retries=3
-            apt-get install -y --no-install-recommends g++ cmake make pkg-config libjson-c-dev libssl-dev ca-certificates
-            cmake -S . -B /tmp/build -DCMAKE_BUILD_TYPE=Release
-            cmake --build /tmp/build -j2
+          docker run --rm --platform linux/amd64 -e ARCH -e DEB -e TRIPLET -v "$PWD:/src" -w /src debian:trixie sh -ec '
+            if [ "$DEB" != amd64 ]; then dpkg --add-architecture "$DEB"; fi
+            apt-get update -o Acquire::Retries=3 -o APT::Update::Error-Mode=any
+            compiler="g++-$TRIPLET"; if [ "$DEB" = amd64 ]; then compiler=g++; fi
+            apt-get install -y --no-install-recommends "$compiler" binutils "libjson-c-dev:$DEB" "libssl-dev:$DEB" file
+            "$TRIPLET-g++" -std=c++20 -O2 -Wall -Wextra -Wpedantic -pthread -I/usr/include/json-c src/main.cpp -o /tmp/leanmcp -ljson-c -lcrypto
+            file /tmp/leanmcp
+            "$TRIPLET-readelf" -h /tmp/leanmcp
             mkdir -p /tmp/package dist
-            cp /tmp/build/linux-mcp-native /tmp/package/leanmcp
+            cp /tmp/leanmcp /tmp/package/leanmcp
             cp tools.json README.md LICENSE /tmp/package/
-            tar -C /tmp/package -czf dist/leanmcp-linux-${{ matrix.arch }}.tar.gz .
+            tar -C /tmp/package -czf "dist/leanmcp-linux-$ARCH.tar.gz" .
           '
       - uses: actions/upload-artifact@v4
         with:
