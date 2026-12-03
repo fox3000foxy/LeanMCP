@@ -1,0 +1,53 @@
+name: Linux releases
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - {arch: x86_64, platform: linux/amd64}
+          - {arch: aarch64, platform: linux/arm64}
+          - {arch: armv7, platform: linux/arm/v7}
+          - {arch: i686, platform: linux/386}
+          - {arch: ppc64le, platform: linux/ppc64le}
+          - {arch: s390x, platform: linux/s390x}
+          - {arch: riscv64, platform: linux/riscv64}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - name: Build and package
+        run: |
+          docker run --rm --platform ${{ matrix.platform }} -v "$PWD:/src" -w /src debian:trixie sh -ec '
+            apt-get update
+            apt-get install -y --no-install-recommends g++ cmake make pkg-config libjson-c-dev libssl-dev ca-certificates
+            cmake -S . -B /tmp/build -DCMAKE_BUILD_TYPE=Release
+            cmake --build /tmp/build -j2
+            mkdir -p /tmp/package dist
+            cp /tmp/build/linux-mcp-native /tmp/package/leanmcp
+            cp tools.json README.md LICENSE /tmp/package/
+            tar -C /tmp/package -czf dist/leanmcp-linux-${{ matrix.arch }}.tar.gz .
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: leanmcp-${{ matrix.arch }}
+          path: dist/*.tar.gz
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cd dist && sha256sum *.tar.gz > SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          prerelease: true
+          files: dist/*
