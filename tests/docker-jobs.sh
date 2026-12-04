@@ -19,11 +19,10 @@ sid=$(printf '%s' "$init" | sed -n 's/^Mcp-Session-Id: \([a-f0-9]*\).*/\1/p' | h
 echo 'INITIALIZE_OK'
 call='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"start_job","arguments":{"command":"true"}}}'
 res=$(request "$call" "$sid")
-[[ "$res" == *'"isError":true'* ]]
-[[ "$res" == *'unsupported'* ]]
-echo 'NO_SYSTEMD_ERROR_OK'
+[[ "$res" == *'"backend\":\"portable-fork'* ]] || { echo "PORTABLE_ERROR: $res"; exit 1; }
+echo 'PORTABLE_BACKEND_OK'
 # Fill a bounded filesystem, then verify the job store refuses writes.
-dd if=/dev/zero of=/scratch/full bs=1024 count=1024 status=none
+dd if=/dev/zero of=/scratch/full bs=1024 count=1024 status=none 2>/tmp/fillerr || true
 if printf x >>/scratch/full 2>/tmp/enospc; then echo 'ENOSPC_NOT_TRIGGERED'; exit 1; fi
 res=$(request "$call" "$sid")
 [[ "$res" == *'"isError":true'* ]]

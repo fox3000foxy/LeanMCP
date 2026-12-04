@@ -26,7 +26,10 @@ static J* portable_start(const S& id,const S& cmd,const S& cwd,int timeout,int m
  int pipefd[2];if(pipe2(pipefd,O_CLOEXEC)!=0){close(fd);throw std::runtime_error("cannot create startup pipe");}
  pid_t pid=fork();if(pid<0){close(fd);close(pipefd[0]);close(pipefd[1]);throw std::runtime_error("fork failed");}
  if(pid==0){
-  close(pipefd[0]);if(setsid()<0)_exit(125);
+  close(pipefd[0]);
+  pid_t supervisor=fork();if(supervisor<0)_exit(125);
+  if(supervisor>0)_exit(0);
+  if(setsid()<0)_exit(125);
   pid_t worker=fork();if(worker<0)_exit(125);
   if(worker==0){
    close(pipefd[1]);if(chdir(cwd.c_str())!=0)_exit(126);
@@ -40,7 +43,7 @@ static J* portable_start(const S& id,const S& cmd,const S& cwd,int timeout,int m
    pid_t w=waitpid(worker,&status,WNOHANG);if(w==worker){finished=true;break;}if(w<0)break;
    usleep(100000);
   }
-  if(!finished){kill(-getpid(),SIGKILL);_exit(124);}
+  if(!finished){signal(SIGTERM,SIG_IGN);kill(-getpgrp(),SIGTERM);usleep(200000);kill(worker,SIGKILL);waitpid(worker,&status,0);portable_write_status(id,124);_exit(124);}
   portable_write_status(id,WIFEXITED(status)?WEXITSTATUS(status):128+WTERMSIG(status));_exit(0);
  }
  close(fd);close(pipefd[1]);char buf[64]{};ssize_t n=read(pipefd[0],buf,sizeof(buf)-1);close(pipefd[0]);int status=0;waitpid(pid,&status,0);

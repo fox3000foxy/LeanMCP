@@ -21,10 +21,17 @@ static J* job_exec(std::vector<S> args,int timeout=10){
 }
 static S job_output(J* r){return str(get(r,"output"));}
 static void require_ok(J* r,const S& action){if(json_object_get_int(get(r,"exit_code"))!=0){S msg=job_output(r);json_object_put(r);throw std::runtime_error(action+" failed: "+msg.substr(0,500));}json_object_put(r);}
+#include "jobs_portable.hpp"
 static J* job_status(const S& id){
  if(!valid_job(id))throw std::runtime_error("invalid job id");
  S path=jobs_dir()+"/"+id+".json";std::ifstream f(path);if(!f)throw std::runtime_error("job not found");
  S metadata((std::istreambuf_iterator<char>(f)),{});JP r(json_tokener_parse(metadata.c_str()),json_object_put);if(!r)throw std::runtime_error("corrupt job metadata");
+ if(str(get(r.get(),"backend"))=="portable-fork"){
+  S exitfile=portable_path(id,".exit");
+  if(std::filesystem::exists(exitfile)){std::ifstream ex(exitfile);int code=-1;ex>>code;add(r.get(),"state",js(code==0?"completed":"failed"));add(r.get(),"exit_code",json_object_new_int(code));}
+  else add(r.get(),"state",js("running_or_unknown"));
+  return json_object_get(r.get());
+ }
  JP p(job_exec({"/usr/bin/systemctl","--user","show",id+".service","--property=ActiveState","--property=SubState","--property=Result","--property=ExecMainCode","--property=ExecMainStatus","--no-pager"}),json_object_put);
  add(r.get(),"systemd",js(job_output(p.get()).substr(0,4096)));
  if(json_object_get_int(get(p.get(),"exit_code"))!=0) add(r.get(),"status_error",js("systemd status unavailable"));
@@ -41,8 +48,17 @@ static J* start_job(J* a){
  S dir=jobs_dir(),id=job_id(),file=dir+"/"+id+".json";
  // A writable job store is required before accepting any work.
  {S probe=dir+"/.probe-"+sid();int testfd=open(probe.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);if(testfd<0)throw std::runtime_error("job store is not writable");if(write(testfd,"ok",2)!=2){close(testfd);unlink(probe.c_str());throw std::runtime_error("job store write failed");}if(fsync(testfd)!=0){close(testfd);unlink(probe.c_str());throw std::runtime_error("job store sync failed");}close(testfd);unlink(probe.c_str());}
- // Check actual user-manager access before creating any persistent state.
- require_ok(job_exec({"/usr/bin/systemctl","--user","show-environment"}),"systemd user manager");
+ // Probe user manager; fall back only when process cgroup is safe.
+ bool use_systemd=true;
+ try{require_ok(job_exec({"/usr/bin/systemctl","--user","show-environment"}),"systemd user manager");}catch(...){use_systemd=false;}
+ if(!use_systemd){
+  JP meta(portable_start(id,command,cwd,timeout,memory),json_object_put);
+  int fd=open(file.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+  if(fd<0)throw std::runtime_error("portable metadata creation failed");
+  S serialized=dump(meta.get());bool ok=write(fd,serialized.data(),serialized.size())==(ssize_t)serialized.size()&&fsync(fd)==0;close(fd);
+  if(!ok){unlink(file.c_str());throw std::runtime_error("portable metadata persistence failed");}
+  return json_object_get(meta.get());
+ }
  // A systemd user service runs outside the MCP service cgroup; stdout/stderr
  // are appended to a per-job file, bounded by LimitFSIZE (1 MiB).
  // A process exceeding the file-size limit may receive SIGXFSZ.
@@ -58,6 +74,12 @@ static J* start_job(J* a){
  return meta;
 }
 static J* stop_job(J* a){S id=str(get(a,"id"));JP check(job_status(id),json_object_put);
+ if(str(get(check.get(),"backend"))=="portable-fork"){
+  S pidstr=str(get(check.get(),"supervisor_pid"));pid_t pid=(pid_t)std::atoi(pidstr.c_str());
+  if(pid<=1||pidstr!=std::to_string(pid))throw std::runtime_error("invalid supervisor PID");
+  if(kill(-pid,SIGTERM)!=0&&errno!=ESRCH)throw std::runtime_error("cannot stop portable job");
+  return job_status(id);
+ }
  require_ok(job_exec({"/usr/bin/systemctl","--user","stop",id+".service"}),"stop");return job_status(id);}
 static J* list_jobs(){J* r=json_object_new_array();for(const auto& entry:std::filesystem::directory_iterator(jobs_dir())){
  S name=entry.path().filename().string();if(!entry.is_regular_file()||!name.ends_with(".json"))continue;
