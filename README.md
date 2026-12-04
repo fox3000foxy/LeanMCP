@@ -29,3 +29,8 @@ Use a trusted private transport and never expose an unauthenticated endpoint.
 Experimental prerelease. Tested with the official Python MCP client and ChatGPT.
 Standalone SSE GET returns 405; cancellation, HTTP hardening and destructive cleanup testing are incomplete.
 Linux/glibc-specific; release builds target Debian 13. Other distributions are not guaranteed compatible.
+
+## Experimental detached jobs (v0.2.0-rc.1)
+Set `MCP_ENABLE_SHELL=1` and `MCP_ENABLE_JOBS=1` to expose `start_job`, `get_job`, `list_jobs`, `stop_job`, and `job_logs`. Jobs are **disabled by default**. Prefer the systemd user manager where available; otherwise a guarded portable-fork backend is used only outside systemd service cgroups. Output is capped at 1 MiB per job and job runtime/memory are bounded. Persistent metadata and logs live in `~/.local/state/leanmcp/jobs`.
+
+This is a **prerelease**, not a production-grade job scheduler. The portable backend does not guarantee cleanup of descendants that escape the process group, does not fully eliminate PID reuse races, and cannot survive the container itself stopping. The file-size limit applies to each process, not to an arbitrary number of descendants writing the same file. Avoid untrusted commands. See `docs/detached-jobs.md` for design and tests.

@@ -100,7 +100,7 @@
   },
   {
     "name": "start_job",
-    "description": "Start an independent bounded job via systemd user manager; requires MCP_ENABLE_SHELL=1 and MCP_ENABLE_JOBS=1.",
+    "description": "Start an experimental detached job via systemd user manager or portable process supervisor; requires MCP_ENABLE_SHELL=1 and MCP_ENABLE_JOBS=1.",
     "inputSchema": {
       "type": "object",
       "properties": {
