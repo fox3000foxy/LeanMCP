@@ -90,7 +90,7 @@ static void handle(int fd){
  S session=headers["mcp-session-id"];
  S pv=headers["mcp-protocol-version"];if(!pv.empty()&&pv!="2024-11-05"&&pv!="2025-03-26"&&pv!="2025-06-18"&&pv!="2025-11-25"){reply(fd,400,"Unsupported protocol version");return;}
  if(headers.count("origin")&&headers["origin"]!="https://mcp.fox3000foxy.com"&&headers["origin"]!="http://127.0.0.1"&&headers["origin"]!="http://localhost"){reply(fd,403,"Forbidden origin");return;}
- {std::lock_guard lock(mu);auto now=std::chrono::steady_clock::now();for(auto it=sessions.begin();it!=sessions.end();){if(now-it->second>std::chrono::hours(24))it=sessions.erase(it);else ++it;}if(sessions.count(session))sessions[session]=now;}
+ {std::lock_guard lock(mu);auto now=std::chrono::steady_clock::now();for(auto it=sessions.begin();it!=sessions.end();){if(now-it->second>std::chrono::minutes(30))it=sessions.erase(it);else ++it;}if(sessions.count(session))sessions[session]=now;}
 
  if(method=="DELETE"){std::lock_guard lock(mu);reply(fd,sessions.erase(session)?200:404);return;}
  if(method=="GET"){if(headers["accept"].find("text/event-stream")==S::npos){reply(fd,406);return;} {std::lock_guard lock(mu);if(!sessions.count(session)){reply(fd,404);return;}}
@@ -114,7 +114,14 @@ static void handle(int fd){
  JP out(json_object_new_object(),json_object_put);add(out.get(),"jsonrpc",js("2.0"));add(out.get(),"id",json_object_get(id));J* result=json_object_new_object();S extra;
  if(m=="initialize"){
   S pv=str(get(get(req.get(),"params"),"protocolVersion"));if(pv!="2024-11-05"&&pv!="2025-03-26"&&pv!="2025-06-18"&&pv!="2025-11-25")pv="2025-11-25";
-  session=sid();{std::lock_guard lock(mu);if(session.empty()||sessions.size()>=128){json_object_put(result);reply(fd,503);return;}sessions[session]=std::chrono::steady_clock::now();}
+  session=sid();{std::lock_guard lock(mu);
+   if(session.empty()){std::cerr<<"MCP session ID generation failed"<<std::endl;json_object_put(result);reply(fd,503);return;}
+   if(sessions.size()>=128){
+    auto oldest=std::min_element(sessions.begin(),sessions.end(),[](const auto& a,const auto& b){return a.second<b.second;});
+    if(oldest!=sessions.end()){sessions.erase(oldest);std::cerr<<"MCP session limit reached: evicted least recently used session"<<std::endl;}
+   }
+   sessions[session]=std::chrono::steady_clock::now();
+  }
   extra="Mcp-Session-Id: "+session+"\r\n";add(result,"protocolVersion",js(pv));add(result,"capabilities",json_tokener_parse("{\"tools\":{\"listChanged\":false}}"));add(result,"serverInfo",json_tokener_parse("{\"name\":\"Linux diagnostics\",\"version\":\"0.1.4-native-dev\"}"));
  }else if(m=="tools/list"){add(result,"tools",json_tokener_parse(tools.c_str()));}
  else if(m=="tools/call"){ J* value=nullptr;bool error=false;try{value=call_tool(get(req.get(),"params"));}catch(const std::exception& e){error=true;value=js(e.what());} J* content=json_object_new_array();J* item=json_object_new_object();add(item,"type",js("text"));add(item,"text",js(error?str(value):dump(value)));json_object_array_add(content,item);add(result,"content",content);add(result,"isError",json_object_new_boolean(error));if(!error)add(result,"structuredContent",value);else json_object_put(value);}
