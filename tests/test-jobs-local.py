@@ -1,0 +1,42 @@
+import json, os, subprocess, time, urllib.request
+from urllib.error import HTTPError
+port='18766'
+env=os.environ.copy();env['MCP_TOKEN']='a'*64;env['MCP_ENABLE_SHELL']='1';env['MCP_ENABLE_JOBS']='1';env['HOME']=os.path.expanduser('~')
+p=subprocess.Popen(['/tmp/leanmcp-jobs-test',port],cwd=os.getcwd(),env=env,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+url=f'http://127.0.0.1:{port}/mcp?token='+env['MCP_TOKEN']
+session=None
+def call(method,params):
+ global session
+ data=json.dumps(dict(jsonrpc='2.0',id=1,method=method,params=params)).encode()
+ headers={'Accept':'application/json, text/event-stream','Content-Type':'application/json'}
+ if session:headers['Mcp-Session-Id']=session
+ with urllib.request.urlopen(urllib.request.Request(url,data,headers),timeout=10) as r:
+  if method=='initialize':session=r.headers['Mcp-Session-Id']
+  raw=r.read().decode();return json.loads(raw.split('data: ',1)[1])['result']
+try:
+ time.sleep(.2)
+ call('initialize',{'protocolVersion':'2025-11-25','capabilities':{},'clientInfo':{'name':'test','version':'1'}})
+ names=[t['name'] for t in call('tools/list',{})['tools']]
+ assert all(x in names for x in ('start_job','get_job','stop_job','list_jobs'))
+ def tool(name,**args):
+  result=call('tools/call',{'name':name,'arguments':args})
+  assert not result.get('isError'),result
+  return result['structuredContent']
+ j=tool('start_job',command='sleep 2; exit 7',timeout=15,memory_mb=64)
+ print('START',j)
+ assert j['id'] in tool('list_jobs')
+ # Restart the MCP server while the job remains managed by systemd.
+ p.terminate();p.wait(timeout=5)
+ p=subprocess.Popen(['/tmp/leanmcp-jobs-test',port],cwd=os.getcwd(),env=env,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+ session=None
+ time.sleep(.3)
+ call('initialize',{'protocolVersion':'2025-11-25','capabilities':{},'clientInfo':{'name':'test','version':'1'}})
+ time.sleep(3)
+ s=tool('get_job',id=j['id']);print('STATUS',s)
+ assert 'ExecMainStatus=7' in s['systemd'] and 'Result=exit-code' in s['systemd']
+ j2=tool('start_job',command='sleep 90',timeout=120,memory_mb=64)
+ s=tool('stop_job',id=j2['id']);print('STOP',s)
+ assert 'ActiveState=inactive' in s['systemd'] or 'ActiveState=failed' in s['systemd']
+ print('PASS')
+finally:
+ p.terminate();p.wait(timeout=5)

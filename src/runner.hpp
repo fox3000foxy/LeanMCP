@@ -38,8 +38,13 @@ static J* run_process(std::vector<S> args,S cwd,int timeout,bool shell){
  if(shell){add(r,"timed_out",json_object_new_boolean(timed));add(r,"stdout",js(out[0]));add(r,"stderr",js(out[1]));}else add(r,"output",js(out[0]));return r;
 }
 #include "tmp.hpp"
+#include "jobs.hpp"
 static J* call_tool(J* params){
  S name=str(get(params,"name"));J* a=get(params,"arguments");
+ if(name=="start_job")return start_job(a);
+ if(name=="get_job")return job_status(str(get(a,"id")));
+ if(name=="stop_job")return stop_job(a);
+ if(name=="list_jobs")return list_jobs();
  if(name=="inspect_tmp")return inspect_tmp_native();
  if(name=="cleanup_tmp")return cleanup_tmp_native(a);
  if(name=="list_commands"){J* r=json_object_new_object();for(auto& [k,v]:commands){S s;for(auto& x:v){if(!s.empty())s+=" ";s+=x;}add(r,k.c_str(),js(s));}return r;}

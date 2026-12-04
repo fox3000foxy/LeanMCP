@@ -1,0 +1,59 @@
+#pragma once
+#include <sys/stat.h>
+#include <cerrno>
+#include <climits>
+// Linux systemd-user backend. A backend is advertised only when explicitly enabled.
+static S jobs_dir(){
+ const char* home=getenv("HOME");if(!home||!*home)throw std::runtime_error("HOME unavailable");
+ S dir=S(home)+"/.local/state/leanmcp/jobs";
+ std::filesystem::create_directories(dir);
+ chmod(dir.c_str(),0700);
+ return dir;
+}
+static S job_id(){return "leanmcp-"+sid();}
+static bool valid_job(const S& id){if(id.size()!=40||id.substr(0,8)!="leanmcp-")return false;for(size_t i=8;i<id.size();++i)if(!std::isxdigit((unsigned char)id[i]))return false;return true;}
+static S user_bus(){S runtime="/run/user/"+std::to_string(getuid());if(!std::filesystem::exists(runtime+"/bus"))throw std::runtime_error("unsupported: systemd user bus unavailable");return runtime;}
+static std::vector<S> systemd_env(){S runtime=user_bus();return {"XDG_RUNTIME_DIR="+runtime,"DBUS_SESSION_BUS_ADDRESS=unix:path="+runtime+"/bus"};}
+static J* job_exec(std::vector<S> args,int timeout=10){
+ // env(1) supplies a valid user bus even when LeanMCP is a system service.
+ auto env=systemd_env();std::vector<S> cmd={"/usr/bin/env"};cmd.insert(cmd.end(),env.begin(),env.end());cmd.insert(cmd.end(),args.begin(),args.end());
+ return run_process(cmd,"/tmp",timeout,false);
+}
+static S job_output(J* r){return str(get(r,"output"));}
+static void require_ok(J* r,const S& action){if(json_object_get_int(get(r,"exit_code"))!=0){S msg=job_output(r);json_object_put(r);throw std::runtime_error(action+" failed: "+msg.substr(0,500));}json_object_put(r);}
+static J* job_status(const S& id){
+ if(!valid_job(id))throw std::runtime_error("invalid job id");
+ S path=jobs_dir()+"/"+id+".json";std::ifstream f(path);if(!f)throw std::runtime_error("job not found");
+ S metadata((std::istreambuf_iterator<char>(f)),{});JP r(json_tokener_parse(metadata.c_str()),json_object_put);if(!r)throw std::runtime_error("corrupt job metadata");
+ JP p(job_exec({"/usr/bin/systemctl","--user","show",id+".service","--property=ActiveState","--property=SubState","--property=Result","--property=ExecMainCode","--property=ExecMainStatus","--no-pager"}),json_object_put);
+ add(r.get(),"systemd",js(job_output(p.get()).substr(0,4096)));
+ add(r.get(),"query_exit_code",json_object_new_int(json_object_get_int(get(p.get(),"exit_code"))));
+ return json_object_get(r.get());
+}
+static J* start_job(J* a){
+ if(!getenv("MCP_ENABLE_SHELL")||S(getenv("MCP_ENABLE_SHELL"))!="1"||!getenv("MCP_ENABLE_JOBS")||S(getenv("MCP_ENABLE_JOBS"))!="1")throw std::runtime_error("jobs disabled");
+ S command=str(get(a,"command"));S cwd=str(get(a,"cwd"));if(cwd.empty())cwd="/tmp";
+ if(command.empty()||command.size()>16384||command.find('\0')!=S::npos)throw std::runtime_error("invalid command");
+ cwd=std::filesystem::canonical(cwd).string();if(!std::filesystem::is_directory(cwd))throw std::runtime_error("invalid cwd");
+ J* t=get(a,"timeout");int timeout=t?json_object_get_int(t):3600;if((t&&!json_object_is_type(t,json_type_int))||timeout<1||timeout>86400)throw std::runtime_error("invalid timeout");
+ J* mem=get(a,"memory_mb");int memory=mem?json_object_get_int(mem):512;if((mem&&!json_object_is_type(mem,json_type_int))||memory<32||memory>32768)throw std::runtime_error("invalid memory limit");
+ S dir=jobs_dir(),id=job_id(),file=dir+"/"+id+".json";
+ // A systemd user service runs outside the MCP service cgroup; stdout/stderr
+ // go to the journal. Job metadata contains no command or secrets.
+ std::vector<S> args={"/usr/bin/systemd-run","--user","--unit="+id,"--property=WorkingDirectory="+cwd,"--property=RuntimeMaxSec="+std::to_string(timeout)+"s","--property=MemoryMax="+std::to_string(memory)+"M","--property=TasksMax=128","--property=KillMode=control-group","/bin/bash","--noprofile","--norc","-c",command};
+ JP r(job_exec(args,15),json_object_put);if(json_object_get_int(get(r.get(),"exit_code"))!=0)throw std::runtime_error("start failed: "+job_output(r.get()).substr(0,500));
+ J* meta=json_object_new_object();add(meta,"id",js(id));add(meta,"backend",js("systemd-user"));add(meta,"cwd",js(cwd));add(meta,"timeout",json_object_new_int(timeout));add(meta,"memory_mb",json_object_new_int(memory));
+ // Exclusive metadata creation avoids overwriting existing job records.
+ int fd=open(file.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+ if(fd<0){json_object_put(meta);throw std::runtime_error("cannot persist job metadata");}
+ S serialized=dump(meta);ssize_t n=write(fd,serialized.data(),serialized.size());close(fd);
+ if(n!=(ssize_t)serialized.size()){json_object_put(meta);throw std::runtime_error("incomplete job metadata");}
+ return meta;
+}
+static J* stop_job(J* a){S id=str(get(a,"id"));JP check(job_status(id),json_object_put);
+ require_ok(job_exec({"/usr/bin/systemctl","--user","stop",id+".service"}),"stop");return job_status(id);}
+static J* list_jobs(){J* r=json_object_new_array();for(const auto& entry:std::filesystem::directory_iterator(jobs_dir())){
+ S name=entry.path().filename().string();if(!entry.is_regular_file()||!name.ends_with(".json"))continue;
+ S id=name.substr(0,name.size()-5);if(valid_job(id))json_object_array_add(r,js(id));
+ if(json_object_array_length(r)>=256)break;
+ }return r;}
