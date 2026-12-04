@@ -42,8 +42,10 @@ static J* start_job(J* a){
  // Check actual user-manager access before creating any persistent state.
  require_ok(job_exec({"/usr/bin/systemctl","--user","show-environment"}),"systemd user manager");
  // A systemd user service runs outside the MCP service cgroup; stdout/stderr
- // go to the journal. Job metadata contains no command or secrets.
- std::vector<S> args={"/usr/bin/systemd-run","--user","--unit="+id,"--property=WorkingDirectory="+cwd,"--property=RuntimeMaxSec="+std::to_string(timeout)+"s","--property=MemoryMax="+std::to_string(memory)+"M","--property=TasksMax=128","--property=KillMode=control-group","--property=StandardOutput=append:"+dir+"/"+id+".log","--property=StandardError=append:"+dir+"/"+id+".log","/bin/bash","--noprofile","--norc","-c",command};
+ // are appended to a per-job file, bounded by LimitFSIZE (1 MiB).
+ // A process exceeding the file-size limit may receive SIGXFSZ.
+ // Job metadata contains no command or secrets.
+ std::vector<S> args={"/usr/bin/systemd-run","--user","--unit="+id,"--property=WorkingDirectory="+cwd,"--property=RuntimeMaxSec="+std::to_string(timeout)+"s","--property=MemoryMax="+std::to_string(memory)+"M","--property=TasksMax=128","--property=LimitFSIZE=1048576","--property=KillMode=control-group","--property=StandardOutput=append:"+dir+"/"+id+".log","--property=StandardError=append:"+dir+"/"+id+".log","/bin/bash","--noprofile","--norc","-c",command};
  JP r(job_exec(args,15),json_object_put);if(json_object_get_int(get(r.get(),"exit_code"))!=0)throw std::runtime_error("start failed: "+job_output(r.get()).substr(0,500));
  J* meta=json_object_new_object();add(meta,"id",js(id));add(meta,"backend",js("systemd-user"));add(meta,"cwd",js(cwd));add(meta,"timeout",json_object_new_int(timeout));add(meta,"memory_mb",json_object_new_int(memory));
  // Exclusive metadata creation avoids overwriting existing job records.

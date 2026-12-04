@@ -22,6 +22,11 @@ try:
   result=call('tools/call',{'name':name,'arguments':args})
   assert not result.get('isError'),result
   return result['structuredContent']
+ # Reject malformed identifiers and nonexistent directories.
+ bad=call('tools/call',{'name':'get_job','arguments':{'id':'../../etc/passwd'}})
+ assert bad.get('isError'),bad
+ bad=call('tools/call',{'name':'start_job','arguments':{'command':'true','cwd':'/definitely-not-a-real-leanmcp-directory'}})
+ assert bad.get('isError'),bad
  j=tool('start_job',command='echo JOB_LOG_OK; sleep 2; exit 7',timeout=15,memory_mb=64)
  print('START',j)
  assert j['id'] in tool('list_jobs')
@@ -39,6 +44,12 @@ try:
  j2=tool('start_job',command='sleep 90',timeout=120,memory_mb=64)
  s=tool('stop_job',id=j2['id']);print('STOP',s)
  assert 'ActiveState=inactive' in s['systemd'] or 'ActiveState=failed' in s['systemd']
+ # A noisy job must not grow its log beyond the per-process file limit.
+ noisy=tool('start_job',command='yes NOISE',timeout=10,memory_mb=64)
+ time.sleep(2)
+ path=os.path.expanduser('~/.local/state/leanmcp/jobs/'+noisy['id']+'.log')
+ size=os.path.getsize(path);print('NOISY_LOG_BYTES',size)
+ assert size <= 1048576,size
  print('PASS')
 finally:
  p.terminate();p.wait(timeout=5)
