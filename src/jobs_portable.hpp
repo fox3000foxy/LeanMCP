@@ -12,6 +12,13 @@ static bool portable_safe(){
  while(std::getline(f,line))if(line.find(".service")!=S::npos)return false;
  return true;
 }
+static S portable_starttime(pid_t pid){
+ std::ifstream f("/proc/"+std::to_string(pid)+"/stat");S line;std::getline(f,line);
+ auto end=line.rfind(')');if(end==S::npos)return "";
+ std::istringstream ss(line.substr(end+2));S field;
+ for(int i=3;i<=22;i++){if(!(ss>>field))return "";if(i==22)return field;}
+ return "";
+}
 static S portable_path(const S& id,const S& ext){return jobs_dir()+"/"+id+ext;}
 static void portable_write_status(const S& id,int code){
  S file=portable_path(id,".exit"),tmp=file+".tmp";
@@ -26,7 +33,8 @@ static J* portable_start(const S& id,const S& cmd,const S& cwd,int timeout,int m
  int pipefd[2];if(pipe2(pipefd,O_CLOEXEC)!=0){close(fd);throw std::runtime_error("cannot create startup pipe");}
  pid_t pid=fork();if(pid<0){close(fd);close(pipefd[0]);close(pipefd[1]);throw std::runtime_error("fork failed");}
  if(pid==0){
-  close(pipefd[0]);
+  // Do not retain MCP client/listener sockets in detached descendants.
+  for(int n=3;n<1024;n++)if(n!=fd&&n!=pipefd[1])close(n);
   pid_t supervisor=fork();if(supervisor<0)_exit(125);
   if(supervisor>0)_exit(0);
   if(setsid()<0)_exit(125);
@@ -48,5 +56,5 @@ static J* portable_start(const S& id,const S& cmd,const S& cwd,int timeout,int m
  }
  close(fd);close(pipefd[1]);char buf[64]{};ssize_t n=read(pipefd[0],buf,sizeof(buf)-1);close(pipefd[0]);int status=0;waitpid(pid,&status,0);
  if(n<=0)throw std::runtime_error("portable supervisor failed");
- S supervisor(buf,n);J* meta=json_object_new_object();add(meta,"id",js(id));add(meta,"backend",js("portable-fork"));add(meta,"supervisor_pid",js(supervisor));add(meta,"timeout",json_object_new_int(timeout));add(meta,"memory_mb",json_object_new_int(memory));return meta;
+ S supervisor(buf,n);J* meta=json_object_new_object();add(meta,"id",js(id));add(meta,"backend",js("portable-fork"));add(meta,"supervisor_pid",js(supervisor));add(meta,"supervisor_starttime",js(portable_starttime((pid_t)std::atoi(supervisor.c_str()))));add(meta,"timeout",json_object_new_int(timeout));add(meta,"memory_mb",json_object_new_int(memory));return meta;
 }

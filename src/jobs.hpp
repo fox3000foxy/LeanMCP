@@ -29,7 +29,10 @@ static J* job_status(const S& id){
  if(str(get(r.get(),"backend"))=="portable-fork"){
   S exitfile=portable_path(id,".exit");
   if(std::filesystem::exists(exitfile)){std::ifstream ex(exitfile);int code=-1;ex>>code;add(r.get(),"state",js(code==0?"completed":"failed"));add(r.get(),"exit_code",json_object_new_int(code));}
-  else add(r.get(),"state",js("running_or_unknown"));
+  else {S pidstr=str(get(r.get(),"supervisor_pid"));pid_t pid=(pid_t)std::atoi(pidstr.c_str());
+   bool same=pid>1&&!str(get(r.get(),"supervisor_starttime")).empty()&&portable_starttime(pid)==str(get(r.get(),"supervisor_starttime"));
+   add(r.get(),"state",js(same?"running":"unknown"));}
+
   return json_object_get(r.get());
  }
  JP p(job_exec({"/usr/bin/systemctl","--user","show",id+".service","--property=ActiveState","--property=SubState","--property=Result","--property=ExecMainCode","--property=ExecMainStatus","--no-pager"}),json_object_put);
@@ -77,6 +80,8 @@ static J* stop_job(J* a){S id=str(get(a,"id"));JP check(job_status(id),json_obje
  if(str(get(check.get(),"backend"))=="portable-fork"){
   S pidstr=str(get(check.get(),"supervisor_pid"));pid_t pid=(pid_t)std::atoi(pidstr.c_str());
   if(pid<=1||pidstr!=std::to_string(pid))throw std::runtime_error("invalid supervisor PID");
+  S expected=str(get(check.get(),"supervisor_starttime"));
+  if(expected.empty()||portable_starttime(pid)!=expected)throw std::runtime_error("portable supervisor no longer matches recorded process; refusing to signal reused PID");
   if(kill(-pid,SIGTERM)!=0&&errno!=ESRCH)throw std::runtime_error("cannot stop portable job");
   return job_status(id);
  }
