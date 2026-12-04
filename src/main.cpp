@@ -130,6 +130,6 @@ int main(int argc,char** argv){
  int port=argc>1?atoi(argv[1]):8766;if(port<1024||port>65535)return 1;
  int fd=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0);if(fd<0)return 1;int reuse=1;setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&reuse,sizeof(reuse));sockaddr_in a{};a.sin_family=AF_INET;a.sin_port=htons(port);a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);if(bind(fd,(sockaddr*)&a,sizeof(a))||listen(fd,32)){perror("bind/listen");return 1;}
  signal(SIGTERM,stop);signal(SIGINT,stop);std::cout<<"Native MCP experimental on 127.0.0.1:"<<port<<std::endl;
- while(running){fd_set fs;FD_ZERO(&fs);FD_SET(fd,&fs);timeval tv{1,0};if(select(fd+1,&fs,nullptr,nullptr,&tv)<=0)continue;int c=accept4(fd,nullptr,nullptr,SOCK_CLOEXEC);if(c<0)continue;if(active>=16){close(c);continue;}active++;std::thread([c]{try{handle(c);}catch(...){ }close(c);active--;}).detach();}
+ while(running){fd_set fs;FD_ZERO(&fs);FD_SET(fd,&fs);timeval tv{1,0};if(select(fd+1,&fs,nullptr,nullptr,&tv)<=0)continue;int c=accept4(fd,nullptr,nullptr,SOCK_CLOEXEC);if(c<0)continue;while(running&&active.load()>=16)std::this_thread::sleep_for(std::chrono::milliseconds(10));if(!running){close(c);break;}active++;std::thread([c]{try{handle(c);}catch(const std::exception& e){std::cerr<<"MCP request exception: "<<e.what()<<std::endl;}catch(...){std::cerr<<"MCP request unknown exception"<<std::endl;}close(c);active--;}).detach();}
  close(fd);while(active)std::this_thread::sleep_for(std::chrono::milliseconds(20));
 }
