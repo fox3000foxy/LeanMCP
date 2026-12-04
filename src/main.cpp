@@ -34,6 +34,31 @@ static S str(J* j){return j&&json_object_is_type(j,json_type_string)?json_object
 static void add(J* j,const char* k,J* v){json_object_object_add(j,k,v);}
 static J* js(const S& s){
  S clean;for(size_t i=0;i<s.size();){unsigned c=(unsigned char)s[i];size_t n=c<128?1:c>=194&&c<=223?2:c>=224&&c<=239?3:c>=240&&c<=244?4:0;bool ok=n&&i+n<=s.size();for(size_t k=1;ok&&k<n;k++)ok=((unsigned char)s[i+k]&192)==128;if(ok&&n>=3){unsigned b=(unsigned char)s[i+1];ok=!(c==224&&b<160)&&!(c==237&&b>=160)&&!(c==240&&b<144)&&!(c==244&&b>=144);}if(ok){clean.append(s,i,n);i+=n;}else{clean+="\xef\xbf\xbd";i++;}}return json_object_new_string_len(clean.data(),clean.size());}
+// Work around json-c 0.18 strict parsing of raw non-ASCII bytes.
+// Escape valid Unicode scalars inside JSON strings without changing their value.
+static bool ascii_json(const S& input,S& out){
+ bool quoted=false,escaped=false;
+ const char* hex="0123456789abcdef";
+ auto emit=[&](unsigned v){out+="\\u";for(int shift=12;shift>=0;shift-=4)out+=hex[(v>>shift)&15];};
+ out.reserve(input.size());
+ for(size_t i=0;i<input.size();){
+  unsigned c=(unsigned char)input[i++];
+  if(c<128){
+   out+=char(c);
+   if(quoted){if(escaped)escaped=false;else if(c=='\\')escaped=true;else if(c=='"')quoted=false;}
+   else if(c=='"')quoted=true;
+   continue;
+  }
+  if(!quoted||escaped)return false;
+  unsigned n=c>=194&&c<=223?2:c>=224&&c<=239?3:c>=240&&c<=244?4:0;
+  if(!n||i+n-1>input.size())return false;
+  unsigned v=c&((1u<<(7-n))-1);
+  for(unsigned k=1;k<n;k++){unsigned b=(unsigned char)input[i++];if((b&192)!=128)return false;v=(v<<6)|(b&63);}
+  if(v<(n==2?128u:n==3?2048u:65536u)||v>0x10ffff||(v>=0xd800&&v<=0xdfff))return false;
+  if(v<=0xffff)emit(v);else{v-=0x10000;emit(0xd800+(v>>10));emit(0xdc00+(v&1023));}
+ }
+ return true;
+}
 static S dump(J* j){return json_object_to_json_string_ext(j,JSON_C_TO_STRING_PLAIN);}
 static S lower(S s){for(char& c:s)c=std::tolower((unsigned char)c);return s;}
 static S trim(S s){auto a=s.find_first_not_of(" \t\r\n");if(a==S::npos)return "";return s.substr(a,s.find_last_not_of(" \t\r\n")-a+1);}
@@ -51,7 +76,15 @@ static void handle(int fd){
  S data;char buf[8192];size_t end;
  while((end=data.find("\r\n\r\n"))==S::npos){auto n=recv(fd,buf,sizeof(buf),0);if(n<=0)return;data.append(buf,n);if(data.size()>32768){reply(fd,400);return;}}
  std::istringstream in(data.substr(0,end));S method,path,version,line;in>>method>>path>>version;std::getline(in,line);std::map<S,S> headers;
- while(std::getline(in,line)){auto p=line.find(':');if(p==S::npos){reply(fd,400);return;}auto k=lower(trim(line.substr(0,p)));if(headers.count(k)){reply(fd,400);return;}headers[k]=trim(line.substr(p+1));}
+ while(std::getline(in,line)){auto p=line.find(':');if(p==S::npos){reply(fd,400);return;}auto k=lower(trim(line.substr(0,p)));if(headers.count(k)){
+    if(k=="accept" || k=="accept-encoding" || k=="cache-control"){
+        headers[k]+=", "+trim(line.substr(p+1));
+        continue;
+    }
+    std::cerr<<"HTTP 400: duplicate singleton header"<<std::endl;
+    reply(fd,400,"Duplicate header");
+    return;
+}headers[k]=trim(line.substr(p+1));}
  if(!auth(path)){reply(fd,401,"Unauthorized");return;}if(path.substr(0,path.find('?'))!="/mcp"){reply(fd,404);return;}
  if(headers.count("transfer-encoding")){reply(fd,400);return;}
  S session=headers["mcp-session-id"];
@@ -68,8 +101,13 @@ static void handle(int fd){
  if(trim(headers["content-type"].substr(0,headers["content-type"].find(';')))!="application/json"){reply(fd,415);return;}
  size_t len=0;auto cl=headers["content-length"];auto parsed=std::from_chars(cl.data(),cl.data()+cl.size(),len);if(parsed.ec!=std::errc{}||parsed.ptr!=cl.data()+cl.size()||len>262144){reply(fd,400);return;}
  S body=data.substr(end+4);while(body.size()<len){auto n=recv(fd,buf,std::min(sizeof(buf),len-body.size()),0);if(n<=0)return;body.append(buf,n);}body.resize(len);
- auto* tok=json_tokener_new_ex(32);json_tokener_set_flags(tok,JSON_TOKENER_STRICT|JSON_TOKENER_VALIDATE_UTF8);JP req(json_tokener_parse_ex(tok,body.data(),body.size()),json_object_put);auto err=json_tokener_get_error(tok);json_tokener_free(tok);
- if(err!=json_tokener_success||!req||!json_object_is_type(req.get(),json_type_object)){reply(fd,400);return;}
+ S normalized;if(!ascii_json(body,normalized)){reply(fd,400,"Invalid UTF-8");return;}
+ auto* tok=json_tokener_new_ex(32);json_tokener_set_flags(tok,JSON_TOKENER_STRICT|JSON_TOKENER_VALIDATE_UTF8);JP req(json_tokener_parse_ex(tok,normalized.data(),normalized.size()),json_object_put);auto err=json_tokener_get_error(tok);json_tokener_free(tok);
+ if(err!=json_tokener_success||!req||!json_object_is_type(req.get(),json_type_object)){
+    std::cerr<<"HTTP 400: JSON parse error: "<<json_tokener_error_desc(err)<<std::endl;
+    reply(fd,400,"Invalid JSON");
+    return;
+}
  S m=str(get(req.get(),"method"));J* id=get(req.get(),"id");if(str(get(req.get(),"jsonrpc"))!="2.0"||m.empty()){reply(fd,400);return;}
  if(m!="initialize"){std::lock_guard lock(mu);if(!sessions.count(session)){reply(fd,404);return;}}
  if(!id){reply(fd,202);return;}
