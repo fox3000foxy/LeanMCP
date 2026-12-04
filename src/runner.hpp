@@ -23,18 +23,21 @@ static J* run_process(std::vector<S> args,S cwd,int timeout,bool shell){
  pid_t pid;int e=posix_spawn(&pid,av[0],&fa,&attr,av.data(),ev.data());posix_spawnattr_destroy(&attr);posix_spawn_file_actions_destroy(&fa);close(a[1]);close(b[1]);
  if(e){close(a[0]);close(b[0]);throw std::runtime_error(strerror(e));}
  for(int fd:{a[0],b[0]})fcntl(fd,F_SETFL,fcntl(fd,F_GETFL)|O_NONBLOCK);
- pollfd fds[2]={{a[0],POLLIN,0},{b[0],POLLIN,0}};S out[2];bool truncated=false,timed=false,done=false;int status=0;size_t cap=shell?65536:32768;
+ pollfd fds[2]={{a[0],POLLIN,0},{b[0],POLLIN,0}};S out[2];bool truncated=false,timed=false,done=false,output_incomplete=false;int status=0;size_t cap=shell?65536:32768;
  auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(timeout);
+ auto exited_at=deadline;
  while(!done||fds[0].fd>=0||fds[1].fd>=0){
- if(std::chrono::steady_clock::now()>=deadline){timed=true;kill(-pid,SIGKILL);break;}
- poll(fds,2,1);
+ auto now=std::chrono::steady_clock::now();
+ if(!done&&now>=deadline){timed=true;kill(-pid,SIGKILL);break;}
+ if(done&&now-exited_at>=std::chrono::milliseconds(200)){output_incomplete=true;break;}
+ poll(fds,2,10);
  for(int i=0;i<2;i++)if(fds[i].fd>=0&&fds[i].revents){char buf[8192];auto n=read(fds[i].fd,buf,sizeof(buf));if(n>0){size_t take=std::min(size_t(n),cap-out[i].size());out[i].append(buf,take);truncated|=take<size_t(n);}else if(n==0||(errno!=EAGAIN&&errno!=EINTR)){close(fds[i].fd);fds[i].fd=-1;}}
- if(!done&&waitpid(pid,&status,WNOHANG)==pid)done=true;
+ if(!done&&waitpid(pid,&status,WNOHANG)==pid){done=true;exited_at=std::chrono::steady_clock::now();}
  }
  for(auto& f:fds)if(f.fd>=0)close(f.fd);
  if(!done)while(waitpid(pid,&status,0)<0&&errno==EINTR){}
  J* r=json_object_new_object();if(!shell&&timed){add(r,"error",js("timeout"));return r;}
- add(r,"exit_code",json_object_new_int(WIFEXITED(status)?WEXITSTATUS(status):-WTERMSIG(status)));add(r,"truncated",json_object_new_boolean(truncated));
+ add(r,"exit_code",json_object_new_int(WIFEXITED(status)?WEXITSTATUS(status):-WTERMSIG(status)));add(r,"truncated",json_object_new_boolean(truncated||output_incomplete));
  if(shell){add(r,"timed_out",json_object_new_boolean(timed));add(r,"stdout",js(out[0]));add(r,"stderr",js(out[1]));}else add(r,"output",js(out[0]));return r;
 }
 #include "tmp.hpp"
