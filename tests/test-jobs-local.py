@@ -41,6 +41,7 @@ try:
  assert 'ExecMainStatus=7' in s['systemd'] and 'Result=exit-code' in s['systemd']
  logs=tool('job_logs',id=j['id'],lines=10);print('LOGS',logs)
  assert logs['id']==j['id'] and 'JOB_LOG_OK' in logs['output']
+ # A child process must be terminated with its systemd cgroup.
  j2=tool('start_job',command='sleep 90',timeout=120,memory_mb=64)
  s=tool('stop_job',id=j2['id']);print('STOP',s)
  assert 'ActiveState=inactive' in s['systemd'] or 'ActiveState=failed' in s['systemd']
@@ -50,6 +51,30 @@ try:
  path=os.path.expanduser('~/.local/state/leanmcp/jobs/'+noisy['id']+'.log')
  size=os.path.getsize(path);print('NOISY_LOG_BYTES',size)
  assert size <= 1048576,size
+ # Verify the stop operation kills grandchildren as well as the shell.
+ import tempfile, pathlib, signal
+ with tempfile.TemporaryDirectory(prefix='leanmcp-grandchild-') as td:
+  marker=pathlib.Path(td)/'pid'
+  nested=tool('start_job',command=f'sleep 90 & echo $! > {marker}; wait',timeout=120,memory_mb=64)
+  for _ in range(30):
+   if marker.exists():break
+   time.sleep(.1)
+  assert marker.exists(),'grandchild was not started'
+  child_pid=int(marker.read_text())
+  tool('stop_job',id=nested['id'])
+  time.sleep(.3)
+  proc=pathlib.Path(f'/proc/{child_pid}/stat')
+  assert not proc.exists() or proc.read_text().split()[2]=='Z','grandchild still running'
+  print('GRANDCHILD_STOPPED')
+ # Reject systemd-disabled environments without silently launching an attached child.
+ env2=env.copy();env2['MCP_JOBS_DISABLE_SYSTEMD']='1'
+ p.terminate();p.wait(timeout=5)
+ p=subprocess.Popen(['/tmp/leanmcp-jobs-test',port],cwd=os.getcwd(),env=env2,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+ session=None;time.sleep(.3)
+ call('initialize',{'protocolVersion':'2025-11-25','capabilities':{},'clientInfo':{'name':'test','version':'1'}})
+ bad=call('tools/call',{'name':'start_job','arguments':{'command':'true'}})
+ assert bad.get('isError') and 'unsupported' in bad['content'][0]['text'],bad
+ print('NO_SYSTEMD_REJECTED')
  print('PASS')
 finally:
  p.terminate();p.wait(timeout=5)

@@ -12,7 +12,7 @@ static S jobs_dir(){
 }
 static S job_id(){return "leanmcp-"+sid();}
 static bool valid_job(const S& id){if(id.size()!=40||id.substr(0,8)!="leanmcp-")return false;for(size_t i=8;i<id.size();++i)if(!std::isxdigit((unsigned char)id[i]))return false;return true;}
-static S user_bus(){S runtime="/run/user/"+std::to_string(getuid());if(!std::filesystem::exists(runtime+"/bus"))throw std::runtime_error("unsupported: systemd user bus unavailable");return runtime;}
+static S user_bus(){if(getenv("MCP_JOBS_DISABLE_SYSTEMD")&&S(getenv("MCP_JOBS_DISABLE_SYSTEMD"))=="1")throw std::runtime_error("unsupported: systemd backend disabled; no safe portable backend installed");S runtime="/run/user/"+std::to_string(getuid());if(!std::filesystem::exists(runtime+"/bus"))throw std::runtime_error("unsupported: systemd user bus unavailable");return runtime;}
 static std::vector<S> systemd_env(){S runtime=user_bus();return {"XDG_RUNTIME_DIR="+runtime,"DBUS_SESSION_BUS_ADDRESS=unix:path="+runtime+"/bus"};}
 static J* job_exec(std::vector<S> args,int timeout=10){
  // env(1) supplies a valid user bus even when LeanMCP is a system service.
@@ -39,6 +39,8 @@ static J* start_job(J* a){
  J* t=get(a,"timeout");int timeout=t?json_object_get_int(t):3600;if((t&&!json_object_is_type(t,json_type_int))||timeout<1||timeout>86400)throw std::runtime_error("invalid timeout");
  J* mem=get(a,"memory_mb");int memory=mem?json_object_get_int(mem):512;if((mem&&!json_object_is_type(mem,json_type_int))||memory<32||memory>32768)throw std::runtime_error("invalid memory limit");
  S dir=jobs_dir(),id=job_id(),file=dir+"/"+id+".json";
+ // A writable job store is required before accepting any work.
+ {S probe=dir+"/.probe-"+sid();int testfd=open(probe.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);if(testfd<0)throw std::runtime_error("job store is not writable");if(write(testfd,"ok",2)!=2){close(testfd);unlink(probe.c_str());throw std::runtime_error("job store write failed");}if(fsync(testfd)!=0){close(testfd);unlink(probe.c_str());throw std::runtime_error("job store sync failed");}close(testfd);unlink(probe.c_str());}
  // Check actual user-manager access before creating any persistent state.
  require_ok(job_exec({"/usr/bin/systemctl","--user","show-environment"}),"systemd user manager");
  // A systemd user service runs outside the MCP service cgroup; stdout/stderr
@@ -51,8 +53,8 @@ static J* start_job(J* a){
  // Exclusive metadata creation avoids overwriting existing job records.
  int fd=open(file.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
  if(fd<0){JP ignored(job_exec({"/usr/bin/systemctl","--user","stop",id+".service"}),json_object_put);json_object_put(meta);throw std::runtime_error("cannot persist job metadata; stop attempted");}
- S serialized=dump(meta);ssize_t n=write(fd,serialized.data(),serialized.size());close(fd);
- if(n!=(ssize_t)serialized.size()){unlink(file.c_str());JP ignored(job_exec({"/usr/bin/systemctl","--user","stop",id+".service"}),json_object_put);json_object_put(meta);throw std::runtime_error("incomplete job metadata; stop attempted");}
+ S serialized=dump(meta);ssize_t n=write(fd,serialized.data(),serialized.size());int sync_error=fsync(fd);int close_error=close(fd);
+ if(n!=(ssize_t)serialized.size()||sync_error!=0||close_error!=0){unlink(file.c_str());JP ignored(job_exec({"/usr/bin/systemctl","--user","stop",id+".service"}),json_object_put);json_object_put(meta);throw std::runtime_error("incomplete job metadata; stop attempted");}
  return meta;
 }
 static J* stop_job(J* a){S id=str(get(a,"id"));JP check(job_status(id),json_object_put);
