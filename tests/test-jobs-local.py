@@ -17,12 +17,12 @@ try:
  time.sleep(.2)
  call('initialize',{'protocolVersion':'2025-11-25','capabilities':{},'clientInfo':{'name':'test','version':'1'}})
  names=[t['name'] for t in call('tools/list',{})['tools']]
- assert all(x in names for x in ('start_job','get_job','stop_job','list_jobs'))
+ assert all(x in names for x in ('start_job','get_job','stop_job','list_jobs','job_logs'))
  def tool(name,**args):
   result=call('tools/call',{'name':name,'arguments':args})
   assert not result.get('isError'),result
   return result['structuredContent']
- j=tool('start_job',command='sleep 2; exit 7',timeout=15,memory_mb=64)
+ j=tool('start_job',command='echo JOB_LOG_OK; sleep 2; exit 7',timeout=15,memory_mb=64)
  print('START',j)
  assert j['id'] in tool('list_jobs')
  # Restart the MCP server while the job remains managed by systemd.
@@ -34,6 +34,8 @@ try:
  time.sleep(3)
  s=tool('get_job',id=j['id']);print('STATUS',s)
  assert 'ExecMainStatus=7' in s['systemd'] and 'Result=exit-code' in s['systemd']
+ logs=tool('job_logs',id=j['id'],lines=10);print('LOGS',logs)
+ assert logs['id']==j['id'] and 'JOB_LOG_OK' in logs['output']
  j2=tool('start_job',command='sleep 90',timeout=120,memory_mb=64)
  s=tool('stop_job',id=j2['id']);print('STOP',s)
  assert 'ActiveState=inactive' in s['systemd'] or 'ActiveState=failed' in s['systemd']

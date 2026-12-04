@@ -45,6 +45,7 @@ static J* call_tool(J* params){
  if(name=="get_job")return job_status(str(get(a,"id")));
  if(name=="stop_job")return stop_job(a);
  if(name=="list_jobs")return list_jobs();
+ if(name=="job_logs")return job_logs(a);
  if(name=="inspect_tmp")return inspect_tmp_native();
  if(name=="cleanup_tmp")return cleanup_tmp_native(a);
  if(name=="list_commands"){J* r=json_object_new_object();for(auto& [k,v]:commands){S s;for(auto& x:v){if(!s.empty())s+=" ";s+=x;}add(r,k.c_str(),js(s));}return r;}

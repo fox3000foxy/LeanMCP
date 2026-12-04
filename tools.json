@@ -176,5 +176,27 @@
       "readOnlyHint": false,
       "destructiveHint": true
     }
+  },
+  {
+    "name": "job_logs",
+    "description": "Read bounded journal output for a managed systemd job.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "lines": {
+          "type": "integer",
+          "default": 40
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
   }
 ]
